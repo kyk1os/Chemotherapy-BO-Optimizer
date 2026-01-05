@@ -1,0 +1,9 @@
+# Language detection for GitHub Linguist
+*.py linguist-language=Python
+*.md linguist-documentation
+*.txt linguist-documentation
+
+# Exclude documentation from statistics
+*.pdf linguist-documentation
+results/** linguist-generated
+
