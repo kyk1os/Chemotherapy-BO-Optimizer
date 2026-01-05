@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Personal documents (do not upload)
+RefercenLetter-Kyle.docx
+*ReferenceLetter*.docx
+
+# COMSOL
+*.mph~
+*.log
+
+# Results (optional - keep for now)
+# results/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Jupyter
+.ipynb_checkpoints/
+

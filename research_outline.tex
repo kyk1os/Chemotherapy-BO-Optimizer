@@ -1,0 +1,198 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{enumitem}
+
+\title{Bayesian Optimization of Multidrug Dose--Timing Regimens with Physics-Informed COMSOL Evaluation}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section{Problem statement \& objectives}
+
+\begin{itemize}
+    \item \textbf{Goal:} discover dose--interval (and, if needed, sequence) policies for K drugs that (i) minimize tumor-cell survival (or maximize a composite clinical utility) while (ii) respecting toxicity and feasibility constraints.
+    
+    \item \textbf{Primary endpoint:} COMSOL-predicted survival \% at horizon T (or AUC of viable cells over $[0,T]$).
+    
+    \item \textbf{Secondary endpoints (for tie-breaks \& reporting):} total cumulative dose, max instantaneous dose, time-to-control (first passage below X\%), rebound risk after T, smoothness/regularity of schedule.
+    
+    \item \textbf{Benchmarking:} compare BO-discovered regimens to manual schedules (MTD, LDC, CS, or any clinician-crafted regimen) and to simple grid/random search baselines.
+\end{itemize}
+
+\section{Design of the optimization problem}
+
+\subsection{Decision variables}
+
+\begin{itemize}
+    \item \textbf{Dose vector per administration:} $\mathbf{d} \in [d_{\min}, d_{\max}]^K$ (continuous, per drug).
+    
+    \item \textbf{Inter-dose interval(s):} $\Delta t \in \{\delta, 2\delta, \ldots, T\}$ (discrete) or continuous in a bounded range.
+    
+    \item \textbf{Number of administrations:} $N \in \{1, \ldots, N_{\max}\}$ (discrete).
+    
+    \item \textbf{Optional sequencing:} categorical permutation of drugs when given in a window (concurrent vs sequential blocks).
+    
+    \item \textbf{Policy granularity:} choose one---
+    \begin{itemize}
+        \item[A)] \textbf{Fixed-grid policy:} N fixed windows; optimize dose/sequence/length per window.
+        \item[B)] \textbf{Template policy:} e.g., ``pulsed every $\Delta t$ for M pulses'' with learnable $\Delta t$ and dose vector per pulse.
+        \item[C)] \textbf{Two-stage:} concurrent block followed by sequential taper.
+    \end{itemize}
+\end{itemize}
+
+\subsection{Constraints (hard)}
+
+\begin{itemize}
+    \item Per-drug single-shot max dose, cumulative dose ceilings, max infusion rate.
+    \item Total treatment duration $\leq T$.
+    \item Scheduling constraints (e.g., mandatory rests/cooldowns).
+    \item Feasibility constraints from COMSOL stability (mesh/time-step, solver convergence limits).
+\end{itemize}
+
+\subsection{Objectives (soft)}
+
+\begin{itemize}
+    \item \textbf{Multi-objective scalarization} (recommended): lexicographic or Chimera-style---
+    \begin{enumerate}
+        \item minimize survival\% (or tumor burden AUC);
+        \item among near-Pareto, minimize cumulative dose;
+        \item among those, minimize max instantaneous dose;
+        \item among those, prefer simpler schedules (lower N, fewer switches).
+    \end{enumerate}
+\end{itemize}
+
+\section{BO engine: Gryffin setup}
+
+\begin{itemize}
+    \item \textbf{Features:} handles continuous (dose), discrete (intervals, counts), and categorical (sequence) in one optimizer; supports batching; can enforce known constraints.
+    
+    \item \textbf{Surrogate:} Gaussian process or Gryffin's kernel over mixed spaces with expert priors (optional priors: e.g., monotonic expectation that higher dose lowers survival up to toxicity).
+    
+    \item \textbf{Acquisition:} Expected Improvement (multi-obj via scalarization) or q-EI for batches; exploration$\to$exploitation annealing schedule.
+    
+    \item \textbf{Initialization:}
+    \begin{itemize}
+        \item 8--24 diverse seeds via Latin Hypercube over feasible space, plus the manual baselines (MTD/LDC/CS) injected as observed points.
+        \item If sequences are included, seed with a few canonical orders (e.g., ABC, ACB,\ldots).
+    \end{itemize}
+    
+    \item \textbf{Batching:} propose B candidates per round to amortize COMSOL runs; B=3--8 works well.
+    
+    \item \textbf{Noise model:} treat COMSOL output as deterministic but add a small nugget for numerical jitter.
+\end{itemize}
+
+\section{Physics model loop (COMSOL)}
+
+\subsection{Interface}
+
+\begin{itemize}
+    \item \textbf{Adapter script:} Python $\to$ JSON/CSV of candidate policy $\to$ COMSOL API (LiveLink MATLAB/Java or command-line .mph batch) $\to$ writes results (survival curve, fields) to a results folder.
+    
+    \item \textbf{Validation:} per candidate, run (i) a standard mesh/time-step, and (ii) a cheaper sanity pass; detect solver failures; requeue or penalize infeasible runs.
+\end{itemize}
+
+\subsection{Scoring/metrics extraction}
+
+\begin{itemize}
+    \item From the simulated time series:
+    \begin{itemize}
+        \item \textbf{Primary:} survival \% at T and AUC of tumor viability.
+        \item \textbf{Secondary:} total dose, Cmax per drug, time below X\% viability, relapse after drug holiday.
+    \end{itemize}
+    
+    \item \textbf{Composite score $J$:} apply your scalarization to produce a single value for BO; keep all raw metrics for Pareto reporting.
+\end{itemize}
+
+\section{Closed-loop orchestration}
+
+\begin{enumerate}
+    \item BO proposes a batch of policies.
+    \item Adapter generates COMSOL jobs; parallelize across cores/nodes.
+    \item Parse outputs $\to$ metrics dataframe.
+    \item Log to an experiment DB (e.g., SQLite/Parquet) with full governance: seed, params, COMSOL version, mesh hash, runtime, errors.
+    \item BO update step with new observations.
+    \item Adaptive constraint tightening: if many policies hit toxicity ceilings, shrink region; if solver unstable in a region, mark as forbidden.
+    \item Stop when budget hit, improvement plateaus, or early-stopping criteria met.
+\end{enumerate}
+
+\section{Baselines \& ablations}
+
+\begin{itemize}
+    \item \textbf{Manual baselines:} MTD, LDC, CS (from your figure) reproduced in COMSOL; ensure identical evaluation horizon and endpoints.
+    
+    \item \textbf{Heuristic baselines:} random search, grid on a small lattice, greedy myopic (always max dose under ceilings).
+    
+    \item \textbf{Ablations:}
+    \begin{itemize}
+        \item No-sequence vs sequence allowed.
+        \item Fixed $\Delta t$ vs optimized $\Delta t$.
+        \item Single-objective (survival only) vs multi-objective (adds dose penalties).
+        \item With/without prior knowledge in Gryffin.
+    \end{itemize}
+\end{itemize}
+
+\section{Experimental plan \& budgets}
+
+\begin{itemize}
+    \item \textbf{Phase 0 (shake-down):} 20--30 runs to verify adapter, metrics stability, and baseline reproduction.
+    
+    \item \textbf{Phase 1 (coarse search):} 60--120 runs with coarser time discretization (e.g., $\Delta t=6$--12 h) and simpler policies; heavy exploration.
+    
+    \item \textbf{Phase 2 (refine):} 60--120 runs focusing near top 10\% candidates; finer $\Delta t$ (e.g., 2--4 h), allow sequence if helpful; exploitation-heavy.
+    
+    \item \textbf{Phase 3 (confirm):} 20--40 replicate runs of the top 3--5 policies at higher COMSOL fidelity (finer mesh/time-step) + sensitivity sweeps ($\pm$10--20\% PK/PD parameters).
+\end{itemize}
+
+\section{Statistical analysis \& reporting}
+
+\begin{itemize}
+    \item \textbf{Primary comparison:} best-found BO policy vs each manual baseline: $\Delta$AUC and $\Delta$Survival(T) with bootstrap CIs.
+    
+    \item \textbf{Dose efficiency:} report fold-reduction in total dose and Cmax while holding efficacy within $\varepsilon$ of best.
+    
+    \item \textbf{Robustness:} sample $\pm\sigma$ variations in key biological/transport parameters and re-score; show mean$\pm$std performance and worst-case drop.
+    
+    \item \textbf{Pareto front:} plot AUC vs total dose; highlight manual points and BO candidates.
+    
+    \item \textbf{Learning curves:} best-so-far metric vs iteration $\downarrow$ acquisition diagnostics (exploration/exploitation ratio).
+\end{itemize}
+
+\section{Safety \& feasibility layer}
+
+\begin{itemize}
+    \item Enforce hard ceilings for each drug's per-pulse and cumulative dose; add a \textbf{soft penalty} if close to ceilings to steer BO away from cliff edges.
+    
+    \item Optional: \textbf{therapeutic index proxy}---a simple toxicity model (or constraint) to ensure schedules aren't purely aggressive.
+\end{itemize}
+
+\section{Reproducibility \& engineering}
+
+\begin{itemize}
+    \item Version pin COMSOL, adapter, and BO code; save random seeds; hash policy objects.
+    \item Config via YAML: bounds, ceilings, time grid, objectives, batch size, stopping rules.
+    \item Automatic checkpointing of BO state; resumeable campaigns.
+    \item Unit tests: (i) round-trip param $\leftrightarrow$ COMSOL input, (ii) metric parser on canned outputs, (iii) constraint validator.
+\end{itemize}
+
+\section{Figures \& tables to include}
+
+\begin{itemize}
+    \item F1: Schematic of BO$\to$COMSOL closed loop.
+    \item F2: Baseline survival curves (MTD/LDC/CS) reproduced in COMSOL.
+    \item F3: Learning curve (best AUC vs iteration).
+    \item F4: Pareto front (AUC vs total dose), highlighting BO winners and manual baselines.
+    \item F5: Schedule heatmaps (dose vs time per drug) for top policies.
+    \item F6: Robustness bars under parameter perturbations.
+    \item T1: Bounds, ceilings, and discretizations.
+    \item T2: Final top-k policies with metrics.
+\end{itemize}
+
+\end{document}
+
+
+
+
+
